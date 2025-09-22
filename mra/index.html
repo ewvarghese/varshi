@@ -1,0 +1,499 @@
+<script type="text/javascript">
+        var gk_isXlsx = false;
+        var gk_xlsxFileLookup = {};
+        var gk_fileData = {};
+        function filledCell(cell) {
+          return cell !== '' && cell != null;
+        }
+        function loadFileData(filename) {
+        if (gk_isXlsx && gk_xlsxFileLookup[filename]) {
+            try {
+                var workbook = XLSX.read(gk_fileData[filename], { type: 'base64' });
+                var firstSheetName = workbook.SheetNames[0];
+                var worksheet = workbook.Sheets[firstSheetName];
+
+                // Convert sheet to JSON to filter blank rows
+                var jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, blankrows: false, defval: '' });
+                // Filter out blank rows (rows where all cells are empty, null, or undefined)
+                var filteredData = jsonData.filter(row => row.some(filledCell));
+
+                // Heuristic to find the header row by ignoring rows with fewer filled cells than the next row
+                var headerRowIndex = filteredData.findIndex((row, index) =>
+                  row.filter(filledCell).length >= filteredData[index + 1]?.filter(filledCell).length
+                );
+                // Fallback
+                if (headerRowIndex === -1 || headerRowIndex > 25) {
+                  headerRowIndex = 0;
+                }
+
+                // Convert filtered JSON back to CSV
+                var csv = XLSX.utils.aoa_to_sheet(filteredData.slice(headerRowIndex)); // Create a new sheet from filtered array of arrays
+                csv = XLSX.utils.sheet_to_csv(csv, { header: 1 });
+                return csv;
+            } catch (e) {
+                console.error(e);
+                return "";
+            }
+        }
+        return gk_fileData[filename] || "";
+        }
+        </script><!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Medicine Reminder App</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#2563eb">
+    <link rel="icon" href="https://via.placeholder.com/192" type="image/png">
+    <link rel="apple-touch-icon" href="https://via.placeholder.com/180">
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col">
+    <div class="flex-1 max-w-md mx-auto bg-white rounded-lg shadow-lg p-6">
+        <h1 class="text-2xl font-bold text-center text-blue-600 mb-4">Medicine Reminder App</h1>
+        <div id="chat-container" class="h-[calc(100vh-200px)] overflow-y-auto border p-4 mb-4 rounded-lg bg-gray-50"></div>
+        <div class="fixed bottom-4 left-0 right-0 max-w-md mx-auto flex space-x-2 px-4">
+            <input id="user-input" type="text" placeholder="Type 'add', 'list', 'info <name>', or 'cancel'" class="flex-1 p-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <button onclick="sendMessage()" class="bg-blue-600 text-white p-2 rounded-lg hover:bg-blue-700">Send</button>
+            <button onclick="clearChat()" class="bg-red-600 text-white p-2 rounded-lg hover:bg-red-700">Clear</button>
+        </div>
+    </div>
+
+    <script>
+        const chatContainer = document.getElementById('chat-container');
+        const userInput = document.getElementById('user-input');
+        let chatHistory = JSON.parse(localStorage.getItem('chatHistory')) || [];
+        let reminders = JSON.parse(localStorage.getItem('reminders')) || [];
+        let currentStep = 'ask_command';
+        let currentReminder = {};
+        const API_URL = 'https://api.fda.gov/drug/label.json';
+
+        // Expanded sample disease data
+        const diseaseData = {
+            diabetes: {
+                name: "Diabetes",
+                description: "A chronic condition where the body cannot properly regulate blood sugar. Includes Type 1 (insulin-dependent) and Type 2 (lifestyle-related).",
+                management: "Managed with diet, exercise, insulin, or medications like metformin."
+            },
+            hypertension: {
+                name: "Hypertension",
+                description: "High blood pressure, increasing risk of heart disease and stroke.",
+                management: "Managed with lifestyle changes, diet, and medications like ACE inhibitors or beta-blockers."
+            },
+            asthma: {
+                name: "Asthma",
+                description: "A respiratory condition causing difficulty breathing due to airway inflammation.",
+                management: "Managed with inhalers (e.g., albuterol), avoiding triggers, and monitoring symptoms."
+            },
+            migraine: {
+                name: "Migraine",
+                description: "A neurological condition causing severe headaches, often with nausea and sensitivity to light or sound.",
+                management: "Managed with pain relievers (e.g., ibuprofen), triptans, and avoiding triggers."
+            },
+            arthritis: {
+                name: "Arthritis",
+                description: "Inflammation of joints causing pain and stiffness, including osteoarthritis and rheumatoid arthritis.",
+                management: "Managed with anti-inflammatory drugs, physical therapy, and lifestyle changes."
+            },
+            copd: {
+                name: "COPD",
+                description: "Chronic obstructive pulmonary disease, a lung condition causing breathing difficulties.",
+                management: "Managed with bronchodilators, steroids, oxygen therapy, and smoking cessation."
+            },
+            influenza: {
+                name: "Influenza",
+                description: "A viral infection causing fever, cough, and body aches, often seasonal.",
+                management: "Managed with rest, fluids, antiviral drugs (e.g., oseltamivir), and vaccination."
+            },
+            depression: {
+                name: "Depression",
+                description: "A mental health disorder causing persistent sadness and loss of interest.",
+                management: "Managed with therapy, antidepressants (e.g., SSRIs), and lifestyle changes."
+            },
+            anemia: {
+                name: "Anemia",
+                description: "A condition with low red blood cells or hemoglobin, causing fatigue and weakness.",
+                management: "Managed with iron supplements, diet changes, or treating underlying causes."
+            },
+            hypothyroidism: {
+                name: "Hypothyroidism",
+                description: "A condition where the thyroid gland produces insufficient hormones, causing fatigue and weight gain.",
+                management: "Managed with thyroid hormone replacement (e.g., levothyroxine) and regular monitoring."
+            }
+        };
+
+        // Expanded fallback medicine data with side effects (common in India)
+        const fallbackMedicineData = {
+            aspirin: {
+                description: "A nonsteroidal anti-inflammatory drug (NSAID) used for pain relief and fever reduction.",
+                indications: "Temporary relief of minor aches, pains, headaches, and fever.",
+                warnings: "May cause stomach bleeding; avoid in children with viral infections (Reye's syndrome risk).",
+                adverse_reactions: "Nausea, allergic reactions, stomach pain, heartburn, bleeding.",
+                dosage: "Adults: 325-650 mg every 4-6 hours; max 4g/day."
+            },
+            ibuprofen: {
+                description: "An NSAID for pain, inflammation, and fever.",
+                indications: "Headaches, muscle aches, arthritis, menstrual cramps.",
+                warnings: "Risk of stomach ulcers, kidney issues with long-term use.",
+                adverse_reactions: "Upset stomach, dizziness, rash, nausea, diarrhea.",
+                dosage: "Adults: 200-400 mg every 4-6 hours; max 1200 mg/day OTC."
+            },
+            paracetamol: {
+                description: "A pain reliever and fever reducer, commonly known as acetaminophen.",
+                indications: "Mild to moderate pain, fever, headaches.",
+                warnings: "Risk of liver damage if overdosed; avoid with alcohol.",
+                adverse_reactions: "Rare, but includes skin rash, allergic reactions.",
+                dosage: "Adults: 500-1000 mg every 4-6 hours; max 4g/day."
+            },
+            azithromycin: {
+                description: "A macrolide antibiotic used for bacterial infections.",
+                indications: "Respiratory infections, skin infections, STDs.",
+                warnings: "May cause heart rhythm changes; avoid in certain heart conditions.",
+                adverse_reactions: "Nausea, diarrhea, abdominal pain, vomiting, headache.",
+                dosage: "Adults: 500 mg on day 1, then 250 mg daily for 4 days."
+            },
+            pantoprazole: {
+                description: "A proton pump inhibitor (PPI) for acid-related conditions.",
+                indications: "Acidity, GERD, ulcers, heartburn.",
+                warnings: "Long-term use may increase fracture risk; monitor magnesium levels.",
+                adverse_reactions: "Headache, diarrhea, abdominal pain, nausea.",
+                dosage: "Adults: 40 mg once daily before meals."
+            },
+            amoxicillin: {
+                description: "A penicillin antibiotic for bacterial infections.",
+                indications: "Ear infections, urinary tract infections, respiratory infections.",
+                warnings: "Allergy risk in penicillin-sensitive individuals; may cause diarrhea.",
+                adverse_reactions: "Rash, nausea, diarrhea, yeast infections.",
+                dosage: "Adults: 500 mg every 8 hours."
+            },
+            telmisartan: {
+                description: "An angiotensin receptor blocker (ARB) for hypertension.",
+                indications: "High blood pressure, heart failure.",
+                warnings: "May cause low blood pressure; avoid in pregnancy.",
+                adverse_reactions: "Dizziness, back pain, sinus problems, diarrhea.",
+                dosage: "Adults: 40-80 mg once daily."
+            },
+            metformin: {
+                description: "An oral antidiabetic drug for managing blood sugar levels.",
+                indications: "Treatment of Type 2 diabetes.",
+                warnings: "Risk of lactic acidosis; avoid in severe kidney disease.",
+                adverse_reactions: "Nausea, diarrhea, metallic taste, stomach upset.",
+                dosage: "Adults: 500-1000 mg twice daily with meals."
+            },
+            lisinopril: {
+                description: "An ACE inhibitor used to treat high blood pressure and heart failure.",
+                indications: "Hypertension, heart failure, post-heart attack care.",
+                warnings: "May cause low blood pressure, kidney issues, or high potassium levels.",
+                adverse_reactions: "Cough, dizziness, headache.",
+                dosage: "Adults: 10-40 mg once daily."
+            },
+            albuterol: {
+                description: "A bronchodilator used to relieve asthma symptoms.",
+                indications: "Treatment or prevention of bronchospasm in asthma or COPD.",
+                warnings: "Overuse may worsen symptoms; monitor heart rate.",
+                adverse_reactions: "Tremors, nervousness, fast heart rate.",
+                dosage: "Inhalation: 1-2 puffs every 4-6 hours as needed."
+            }
+        };
+
+        // Response rules
+        const responses = [
+            { pattern: /hi|hello|hey/i, response: "Hi! I'm your Medicine Reminder Bot. Try 'add' to set a reminder, 'list' to view reminders, 'info <medicine/disease>' for details, or 'cancel' to stop." },
+            { pattern: /help/i, response: "Commands: 'add <medicine> <time> <frequency>' (e.g., 'add aspirin 08:00 AM 2'), 'list' to view reminders, 'info <medicine/disease>' (e.g., 'info aspirin' or 'info diabetes'), 'cancel' to stop, or 'help' for this message." },
+            { pattern: /list/i, response: listReminders },
+            { pattern: /add/i, response: startAddReminder },
+            { pattern: /info\s+(.+)/i, response: handleInfoRequest },
+            { pattern: /cancel/i, response: cancelFlow },
+            { pattern: /.*/, response: "Sorry, I didn't understand. Try 'add', 'list', 'info <medicine/disease>', 'cancel', or 'help'." }
+        ];
+
+        // Load chat history and request notification permission
+        window.onload = () => {
+            loadChatHistory();
+            if (chatHistory.length === 0) {
+                appendMessage('Bot', 'Welcome! Try "add" to set a reminder, "list" to view them, "info <medicine/disease>" for details, or "cancel" to stop.');
+            }
+            requestNotificationPermission();
+            startReminderChecks();
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.register('service-worker.js')
+                    .then(reg => console.log('Service Worker registered'))
+                    .catch(err => console.error('Service Worker registration failed:', err));
+            }
+        };
+
+        function requestNotificationPermission() {
+            if (Notification.permission !== 'granted') {
+                Notification.requestPermission().then(permission => {
+                    if (permission === 'granted') {
+                        appendMessage('Bot', 'Notifications enabled! Youll get reminders for your medicines.');
+                    } else {
+                        appendMessage('Bot', 'Notifications blocked. Enable them in browser settings for reminders.');
+                    }
+                });
+            }
+        }
+
+        function sendMessage() {
+            const message = userInput.value.trim().toLowerCase();
+            if (!message) return;
+
+            appendMessage('You', message);
+            saveToHistory('You', message);
+
+            appendTypingIndicator();
+            setTimeout(() => {
+                removeTypingIndicator();
+                processInput(message);
+            }, 300);
+
+            userInput.value = '';
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        function appendMessage(sender, message) {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `mb-2 ${sender === 'You' ? 'text-right' : 'text-left'} animate-fade-in`;
+            messageDiv.innerHTML = `<span class="inline-block p-2 rounded-lg ${sender === 'You' ? 'bg-blue-100' : 'bg-green-100'} max-w-[80%] break-words">${sender}: ${message.replace(/\n/g, '<br>')}</span>`;
+            chatContainer.appendChild(messageDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        function appendTypingIndicator() {
+            const typingDiv = document.createElement('div');
+            typingDiv.id = 'typing';
+            typingDiv.className = 'mb-2 text-left';
+            typingDiv.innerHTML = '<span class="inline-block p-2 rounded-lg bg-green-100">Bot: Typing...</span>';
+            chatContainer.appendChild(typingDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        function removeTypingIndicator() {
+            const typing = document.getElementById('typing');
+            if (typing) typing.remove();
+        }
+
+        function saveToHistory(sender, message) {
+            chatHistory.push({ sender, message });
+            localStorage.setItem('chatHistory', JSON.stringify(chatHistory));
+        }
+
+        function loadChatHistory() {
+            chatHistory.forEach(({ sender, message }) => appendMessage(sender, message));
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        function clearChat() {
+            chatContainer.innerHTML = '';
+            chatHistory = [];
+            localStorage.removeItem('chatHistory');
+            currentStep = 'ask_command';
+            currentReminder = {};
+            appendMessage('Bot', 'Chat cleared! Try "add", "list", "info <medicine/disease>", or "cancel".');
+        }
+
+        function cancelFlow() {
+            currentStep = 'ask_command';
+            currentReminder = {};
+            return 'Action cancelled. Try "add", "list", "info <medicine/disease>", or "help".';
+        }
+
+        async function processInput(message) {
+            console.log('Processing input:', message, 'Step:', currentStep);
+            if (currentStep === 'ask_command') {
+                for (const rule of responses) {
+                    if (rule.pattern.test(message)) {
+                        const response = typeof rule.response === 'function' ? await rule.response(message) : rule.response;
+                        appendMessage('Bot', response);
+                        saveToHistory('Bot', response);
+                        return;
+                    }
+                }
+            } else if (currentStep === 'ask_medicine') {
+                if (message === 'cancel') {
+                    const response = cancelFlow();
+                    appendMessage('Bot', response);
+                    saveToHistory('Bot', response);
+                    return;
+                }
+                currentReminder.medicine = message;
+                appendMessage('Bot', 'Looking up ' + message + '...');
+                saveToHistory('Bot', 'Looking up ' + message + '...');
+
+                try {
+                    let details = await fetchDrugDetails(message);
+                    appendMessage('Bot', details);
+                    saveToHistory('Bot', details);
+                } catch (error) {
+                    console.error('API Error:', error);
+                    const fallback = fallbackMedicineData[message] || { description: 'N/A', indications: 'N/A', warnings: 'N/A', adverse_reactions: 'N/A', dosage: 'N/A' };
+                    let fallbackDetails = `<strong>Using fallback data for ${message}:</strong><br>`;
+                    fallbackDetails += `<strong>Description:</strong> ${fallback.description}<br>`;
+                    fallbackDetails += `<strong>Indications:</strong> ${fallback.indications}<br>`;
+                    fallbackDetails += `<strong>Warnings:</strong> ${fallback.warnings}<br>`;
+                    fallbackDetails += `<strong>Adverse Reactions:</strong> ${fallback.adverse_reactions}<br>`;
+                    fallbackDetails += `<strong>Dosage:</strong> ${fallback.dosage}<br>`;
+                    appendMessage('Bot', fallbackDetails);
+                    saveToHistory('Bot', fallbackDetails);
+                }
+
+                appendMessage('Bot', 'When do you want to take this medicine? (e.g., 08:00 AM) Type "cancel" to stop.');
+                saveToHistory('Bot', 'When do you want to take this medicine? (e.g., 08:00 AM) Type "cancel" to stop.');
+                currentStep = 'ask_time';
+            } else if (currentStep === 'ask_time') {
+                if (message === 'cancel') {
+                    const response = cancelFlow();
+                    appendMessage('Bot', response);
+                    saveToHistory('Bot', response);
+                    return;
+                }
+                if (/^\d{1,2}:\d{2}\s*(am|pm)$/i.test(message)) {
+                    currentReminder.time = message.toUpperCase().replace('AM', 'AM').replace('PM', 'PM');
+                    appendMessage('Bot', 'How many times a day? (e.g., 1, 2, 3) Type "cancel" to stop.');
+                    saveToHistory('Bot', 'How many times a day? (e.g., 1, 2, 3) Type "cancel" to stop.');
+                    currentStep = 'ask_frequency';
+                } else {
+                    appendMessage('Bot', 'Please use a time like 08:00 AM. Try again or type "cancel".');
+                    saveToHistory('Bot', 'Please use a time like 08:00 AM. Try again or type "cancel".');
+                }
+            } else if (currentStep === 'ask_frequency') {
+                if (message === 'cancel') {
+                    const response = cancelFlow();
+                    appendMessage('Bot', response);
+                    saveToHistory('Bot', response);
+                    return;
+                }
+                if (/^\d+$/.test(message)) {
+                    currentReminder.frequency = parseInt(message);
+                    reminders.push({ ...currentReminder, id: Date.now() });
+                    localStorage.setItem('reminders', JSON.stringify(reminders));
+                    const response = `Reminder set for ${currentReminder.medicine} at ${currentReminder.time}, ${currentReminder.frequency} time(s) a day!`;
+                    appendMessage('Bot', response);
+                    saveToHistory('Bot', response);
+                    currentStep = 'ask_command';
+                    currentReminder = {};
+                } else {
+                    appendMessage('Bot', 'Please enter a number (e.g., 1, 2, 3). Try again or type "cancel".');
+                    saveToHistory('Bot', 'Please enter a number (e.g., 1, 2, 3). Try again or type "cancel".');
+                }
+            } else {
+                appendMessage('Bot', 'Something went wrong. Try "help" or "cancel".');
+                saveToHistory('Bot', 'Something went wrong. Try "help" or "cancel".');
+            }
+        }
+
+        function startAddReminder() {
+            currentStep = 'ask_medicine';
+            return 'Whats the name of the medicine? (Type "cancel" to stop)';
+        }
+
+        async function handleInfoRequest(message) {
+            const query = message.match(/info\s+(.+)/i)[1].trim().toLowerCase();
+            appendMessage('Bot', 'Looking up ' + query + '...');
+            saveToHistory('Bot', 'Looking up ' + query + '...');
+
+            // Check if query is a disease
+            if (diseaseData[query]) {
+                const disease = diseaseData[query];
+                let details = `<strong>${disease.name}:</strong><br>`;
+                details += `<strong>Description:</strong> ${disease.description}<br>`;
+                details += `<strong>Management:</strong> ${disease.management}<br>`;
+                details += `For more details, consult a healthcare professional.`;
+                return details;
+            }
+
+            // Try medicine via openFDA
+            try {
+                let details = await fetchDrugDetails(query);
+                return details;
+            } catch (error) {
+                console.error('API Error:', error);
+                const fallback = fallbackMedicineData[query] || { description: 'N/A', indications: 'N/A', warnings: 'N/A', adverse_reactions: 'N/A', dosage: 'N/A' };
+                let fallbackDetails = `<strong>Using fallback data for ${query}:</strong><br>`;
+                fallbackDetails += `<strong>Description:</strong> ${fallback.description}<br>`;
+                fallbackDetails += `<strong>Indications:</strong> ${fallback.indications}<br>`;
+                fallbackDetails += `<strong>Warnings:</strong> ${fallback.warnings}<br>`;
+                fallbackDetails += `<strong>Adverse Reactions:</strong> ${fallback.adverse_reactions}<br>`;
+                fallbackDetails += `<strong>Dosage:</strong> ${fallback.dosage}<br>`;
+                return fallbackDetails;
+            }
+        }
+
+        async function fetchDrugDetails(query) {
+            try {
+                const fields = ['openfda.brand_name', 'openfda.generic_name', 'openfda.substance_name'];
+                let data = null;
+                for (const field of fields) {
+                    const url = `${API_URL}?search=${field}:"${encodeURIComponent(query)}"&limit=1`;
+                    console.log('API Request URL:', url);
+                    const response = await fetch(url);
+                    if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                    data = await response.json();
+                    console.log('API Response (partial):', data.meta ? { total: data.meta.results.total, hasResults: !!data.results && data.results.length > 0 } : data);
+                    if (data.results && data.results.length > 0) break;
+                }
+
+                if (data.results && data.results.length > 0) {
+                    const drug = data.results[0];
+                    let details = `<strong>Drug Details for ${query}:</strong><br>`;
+                    details += `<strong>Purpose:</strong> ${drug.purpose ? drug.purpose[0].substring(0, 100) + '...' : 'N/A'}<br>`;
+                    details += `<strong>Description:</strong> ${drug.description ? drug.description[0].substring(0, 100) + '...' : 'N/A'}<br>`;
+                    details += `<strong>Indications:</strong> ${drug.indications_and_usage ? drug.indications_and_usage[0].substring(0, 100) + '...' : 'N/A'}<br>`;
+                    details += `<strong>Warnings:</strong> ${drug.warnings ? drug.warnings[0].substring(0, 100) + '...' : 'N/A'}<br>`;
+                    details += `<strong>Adverse Reactions:</strong> ${drug.adverse_reactions ? drug.adverse_reactions[0].substring(0, 100) + '...' : 'N/A'}<br>`;
+                    details += `<strong>Dosage:</strong> ${drug.dosage_and_administration ? drug.dosage_and_administration[0].substring(0, 100) + '...' : 'N/A'}<br>`;
+                    details += `<small>Source: openFDA (full details may vary; consult a doctor).</small>`;
+                    return details;
+                } else {
+                    return `No medicine details found for ${query}. Try another name (e.g., generic or brand) or check spelling.`;
+                }
+            } catch (error) {
+                throw new Error('Failed to fetch details: ' + error.message);
+            }
+        }
+
+        function listReminders() {
+            if (reminders.length === 0) return 'No reminders set. Try "add" to create one!';
+            return 'Your reminders:<br>' + reminders.map(r => `${r.medicine} at ${r.time}, ${r.frequency} time(s) a day`).join('<br>');
+        }
+
+        function startReminderChecks() {
+            setInterval(() => {
+                const now = new Date();
+                const currentTime = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).toUpperCase();
+                reminders.forEach(reminder => {
+                    if (reminder.time === currentTime && Notification.permission === 'granted') {
+                        new Notification(`Time to take ${reminder.medicine}!`, {
+                            body: `Take your ${reminder.medicine} now.`,
+                            icon: 'https://via.placeholder.com/192'
+                        });
+                    }
+                });
+            }, 60000); // Check every minute
+        }
+
+        // Allow sending message with Enter key
+        userInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendMessage();
+        });
+
+        // Custom Tailwind animation
+        tailwind.config = {
+            theme: {
+                extend: {
+                    animation: {
+                        'fade-in': 'fadeIn 0.5s ease-in'
+                    },
+                    keyframes: {
+                        fadeIn: {
+                            '0%': { opacity: '0', transform: 'translateY(10px)' },
+                            '100%': { opacity: '1', transform: 'translateY(0)' }
+                        }
+                    }
+                }
+            }
+        };
+    </script>
+</body>
+</html>
